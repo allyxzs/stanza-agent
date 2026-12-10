@@ -27,9 +27,11 @@ class SelfHealingDAGOrchestrator:
     def __init__(
         self,
         fallback_healer: Optional[Callable[[str, Exception, Dict[str, Any]], Awaitable[Any]]] = None,
+        max_concurrency: Optional[int] = None,
     ):
         self.nodes: Dict[str, DAGTaskNode] = {}
         self.fallback_healer = fallback_healer
+        self.max_concurrency = max_concurrency
 
     def add_node(self, node: DAGTaskNode) -> None:
         self.nodes[node.node_id] = node
@@ -112,11 +114,17 @@ class SelfHealingDAGOrchestrator:
     async def execute(self, initial_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         context: Dict[str, Any] = dict(initial_context or {})
         layers = self.get_execution_layers()
+        semaphore = asyncio.Semaphore(self.max_concurrency) if self.max_concurrency else None
+
+        async def _run_guarded(node_id: str) -> None:
+            if semaphore is None:
+                await self._execute_single_node(self.nodes[node_id], context)
+            else:
+                async with semaphore:
+                    await self._execute_single_node(self.nodes[node_id], context)
 
         for layer in layers:
-            await asyncio.gather(
-                *(self._execute_single_node(self.nodes[n_id], context) for n_id in layer)
-            )
+            await asyncio.gather(*(_run_guarded(n_id) for n_id in layer))
 
         return {
             "context": context,

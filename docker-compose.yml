@@ -1,13 +1,13 @@
 services:
   stanza-core:
     build: .
-    container_name: stanza-agent-v3-2
+    container_name: stanza-agent-v3-3
     ports:
       - "8000:8000"
     environment:
       - STANZA_ENV=production
-      - STANZA_LOG_LEVEL=INFO
       - STANZA_DB_PATH=/app/data/stanza_memory.db
+      - STANZA_LEDGER_PATH=/app/data/stanza_audit_ledger.json
     volumes:
       - stanza_data:/app/data
     restart: unless-stopped

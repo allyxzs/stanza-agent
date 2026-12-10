@@ -8,7 +8,7 @@ from stanza.config.settings import settings
 from stanza.core.orchestrator import StanzaAutonomousAgent
 
 app = FastAPI(
-    title="Stanza Agent v3.2 Sovereign API (ARA OS 12)",
+    title="Stanza Agent v3.3 Sovereign API (ARA OS 12)",
     description="Intelligent Document, Linguistic, Structural & Semantic Reasoning Engine with Cryptographic Provenance",
     version=settings.version,
 )
@@ -26,7 +26,9 @@ class MissionRequest(BaseModel):
 
 
 class DocumentAnalysisRequest(BaseModel):
-    document: str = Field(..., min_length=1, description="Raw Markdown or structured text document for ARA OS 12 analysis")
+    document: str = Field(
+        ..., min_length=1, description="Raw Markdown or structured text document for ARA OS 12 analysis"
+    )
 
 
 class MemoryCreateRequest(BaseModel):
@@ -52,8 +54,10 @@ async def health_check():
 @app.post("/v1/mission")
 async def execute_mission(request: MissionRequest):
     result = await agent.process_mission(prompt=request.prompt, code_snippet=request.code_snippet)
-    if result["status"] == "BLOCKED_BY_FIREWALL":
+    if result["status"] in {"BLOCKED_BY_FIREWALL", "BLOCKED_BY_AST"}:
         raise HTTPException(status_code=403, detail=result)
+    if result["status"] == "MISSION_FAILED":
+        raise HTTPException(status_code=500, detail=result)
     return result
 
 

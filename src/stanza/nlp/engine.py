@@ -23,6 +23,7 @@ class CodeASTAnalysis:
     imports: List[str] = field(default_factory=list)
     cyclomatic_complexity: int = 1
     security_warnings: List[str] = field(default_factory=list)
+    sandbox_escapes: List[str] = field(default_factory=list)
     error_message: str = ""
 
 
@@ -34,11 +35,49 @@ class StanzaLinguisticEngine:
     """
 
     INTENT_KEYWORDS = {
-        "CODE_SYNTHESIS": {"implement", "code", "function", "class", "script", "algorithm", "refactor", "python", "def"},
-        "SECURITY_AUDIT": {"audit", "vulnerability", "exploit", "pentest", "cve", "secure", "hash", "firewall", "encrypt"},
+        "CODE_SYNTHESIS": {
+            "implement",
+            "code",
+            "function",
+            "class",
+            "script",
+            "algorithm",
+            "refactor",
+            "python",
+            "def",
+        },
+        "SECURITY_AUDIT": {
+            "audit",
+            "vulnerability",
+            "exploit",
+            "pentest",
+            "cve",
+            "secure",
+            "hash",
+            "firewall",
+            "encrypt",
+        },
         "DATA_ANALYSIS": {"analyze", "metrics", "calculate", "statistics", "dataset", "aggregate", "report", "matrix"},
-        "SYSTEM_ARCHITECTURE": {"architecture", "dag", "orchestrate", "pipeline", "microservice", "deploy", "docker", "kernel"},
-        "DOCUMENT_INTELLIGENCE": {"document", "markdown", "summarize", "heading", "clause", "section", "contract", "parse"},
+        "SYSTEM_ARCHITECTURE": {
+            "architecture",
+            "dag",
+            "orchestrate",
+            "pipeline",
+            "microservice",
+            "deploy",
+            "docker",
+            "kernel",
+        },
+        "DOCUMENT_INTELLIGENCE": {
+            "document",
+            "markdown",
+            "summarize",
+            "heading",
+            "clause",
+            "section",
+            "contract",
+            "parse",
+        },
     }
 
     ENTITY_PATTERNS = {
@@ -49,7 +88,68 @@ class StanzaLinguisticEngine:
         "HEX_HASH": re.compile(r"\b[a-fA-F0-9]{32,64}\b"),
     }
 
-    DANGEROUS_AST_CALLS = {"eval", "exec", "compile", "open", "system", "popen"}
+    # AST-002: dangerous calls resolved by dotted name (case-sensitive).
+    # Bare names cover `from x import name` style; dotted names cover attribute calls.
+    # NOTE: subprocess.* only counts when shell=True (a plain subprocess.run([...])
+    # is the safe way to run a command and must NOT be flagged).
+    DANGEROUS_BARE_CALLS = {
+        "eval",
+        "exec",
+        "compile",
+        "__import__",
+        "open",
+        "system",
+        "popen",
+    }
+    DANGEROUS_DOTTED_CALLS = {
+        "os.system",
+        "os.popen",
+        "os.execv",
+        "os.execl",
+        "os.execve",
+        "os.execlp",
+        "os.execvp",
+        "os.execvpe",
+        "os.spawnl",
+        "os.spawnle",
+        "os.spawnlp",
+        "os.spawnv",
+        "os.spawnve",
+        "os.spawnvp",
+        "os.spawnvpe",
+        "subprocess.Popen",
+        "subprocess.call",
+        "subprocess.check_output",
+        "subprocess.check_call",
+        "subprocess.run",
+        "pickle.load",
+        "pickle.loads",
+        "marshal.load",
+        "marshal.loads",
+        "yaml.load",
+    }
+    # subprocess.* only dangerous with shell=True; without it they are safe.
+    SHELL_ONLY_CALLS = {
+        "subprocess.Popen",
+        "subprocess.call",
+        "subprocess.check_output",
+        "subprocess.check_call",
+        "subprocess.run",
+    }
+    # Dunder attribute access = classic Python sandbox escape
+    # (e.g. ().__class__.__bases__[0].__subclasses__()).
+    DANGEROUS_DUNDER_ATTRS = {
+        "__class__",
+        "__bases__",
+        "__subclasses__",
+        "__mro__",
+        "__globals__",
+        "__builtins__",
+        "__dict__",
+        "__code__",
+        "__import__",
+        "__annotations__",
+    }
 
     def tokenize(self, text: str) -> List[str]:
         return re.findall(r"[A-Za-z0-9_]+|[^\w\s]", text.lower())
@@ -97,6 +197,26 @@ class StanzaLinguisticEngine:
             )
         return stanzas
 
+    @staticmethod
+    def _dotted_name(node: ast.AST) -> str:
+        """Resolve `a.b.c` for Name/Attribute nodes, '' otherwise."""
+        parts: List[str] = []
+        current = node
+        while isinstance(current, ast.Attribute):
+            parts.append(current.attr)
+            current = current.value
+        if isinstance(current, ast.Name):
+            parts.append(current.id)
+            return ".".join(reversed(parts))
+        return ""
+
+    @staticmethod
+    def _has_shell_true(node: ast.Call) -> bool:
+        for kw in node.keywords:
+            if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                return True
+        return False
+
     def analyze_python_ast(self, code_str: str) -> CodeASTAnalysis:
         try:
             tree = ast.parse(code_str)
@@ -107,6 +227,7 @@ class StanzaLinguisticEngine:
         classes: List[str] = []
         imports: List[str] = []
         warnings: List[str] = []
+        escapes: List[str] = []
         complexity = 1
 
         for node in ast.walk(tree):
@@ -123,14 +244,20 @@ class StanzaLinguisticEngine:
                     imports.append(node.module)
             elif isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.ExceptHandler, ast.With)):
                 complexity += 1
+            elif isinstance(node, ast.Attribute):
+                if node.attr in self.DANGEROUS_DUNDER_ATTRS:
+                    escapes.append(
+                        f"Sandbox escape via dunder attribute '{node.attr}' at line {getattr(node, 'lineno', '?')}"
+                    )
             elif isinstance(node, ast.Call):
-                func_name = ""
-                if isinstance(node.func, ast.Name):
-                    func_name = node.func.id
-                elif isinstance(node.func, ast.Attribute):
-                    func_name = node.func.attr
-                if func_name in self.DANGEROUS_AST_CALLS:
-                    warnings.append(f"Potentially unsafe call '{func_name}' detected at line {getattr(node, 'lineno', '?')}")
+                dotted = self._dotted_name(node.func)
+                lineno = getattr(node, "lineno", "?")
+                if dotted in self.DANGEROUS_DOTTED_CALLS:
+                    if dotted in self.SHELL_ONLY_CALLS and not self._has_shell_true(node):
+                        continue
+                    warnings.append(f"Potentially unsafe call '{dotted}' detected at line {lineno}")
+                elif "." not in dotted and dotted in self.DANGEROUS_BARE_CALLS:
+                    warnings.append(f"Potentially unsafe call '{dotted}' detected at line {lineno}")
 
         return CodeASTAnalysis(
             is_valid_python=True,
@@ -139,4 +266,5 @@ class StanzaLinguisticEngine:
             imports=list(set(imports)),
             cyclomatic_complexity=complexity,
             security_warnings=warnings,
+            sandbox_escapes=escapes,
         )

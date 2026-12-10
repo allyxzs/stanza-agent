@@ -1,4 +1,4 @@
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import hmac
 import json
@@ -18,6 +18,9 @@ class AuditBlock:
     merkle_root: str
     signature: str
     block_hash: str
+    # The recorded payload itself (v3.3+). Older blocks loaded from disk may
+    # not carry it; in that case payload_hash is verified via the HMAC only.
+    payload: Optional[Dict[str, Any]] = field(default=None)
 
 
 class CryptographicLedger:
@@ -61,7 +64,7 @@ class CryptographicLedger:
         self.record_event(
             actor="STANZA_KERNEL",
             action="GENESIS_INITIALIZATION",
-            payload={"status": "initialized", "version": "3.2.0", "os": "ARA_OS_12"},
+            payload={"status": "initialized", "version": "3.3.0", "os": "ARA_OS_12"},
         )
 
     def record_event(self, actor: str, action: str, payload: Dict[str, Any]) -> AuditBlock:
@@ -88,6 +91,7 @@ class CryptographicLedger:
             merkle_root=merkle_root,
             signature=signature,
             block_hash=block_hash,
+            payload=dict(payload),
         )
         self.chain.append(block)
         self._persist()
@@ -102,6 +106,17 @@ class CryptographicLedger:
                     "corrupted_index": i,
                     "reason": "Broken previous_hash chain link",
                 }
+
+            # v3.3+: the stored payload must hash to the stored payload_hash,
+            # otherwise the recorded content was altered after the fact.
+            if block.payload is not None:
+                serialized = json.dumps(block.payload, sort_keys=True, default=str)
+                if self._compute_sha256(serialized) != block.payload_hash:
+                    return {
+                        "valid": False,
+                        "corrupted_index": i,
+                        "reason": "Payload content does not match payload_hash",
+                    }
 
             raw_block_string = (
                 f"{block.index}|{block.timestamp:.6f}|{block.actor}|{block.action}|"
@@ -123,6 +138,17 @@ class CryptographicLedger:
                     "reason": "Block hash mismatch",
                 }
 
+        # The Merkle root of the last block must match the tree recomputed
+        # from every stored payload hash.
+        if self.chain:
+            expected_root = self._compute_merkle_root([b.payload_hash for b in self.chain])
+            if self.chain[-1].merkle_root != expected_root:
+                return {
+                    "valid": False,
+                    "corrupted_index": len(self.chain) - 1,
+                    "reason": "Merkle root does not match recomputed tree",
+                }
+
         return {
             "valid": True,
             "total_blocks": len(self.chain),
@@ -133,15 +159,55 @@ class CryptographicLedger:
     def _persist(self) -> None:
         if not self.storage_path:
             return
-        with open(self.storage_path, "w", encoding="utf-8") as f:
-            json.dump([asdict(b) for b in self.chain], f, indent=2)
+        try:
+            parent = os.path.dirname(self.storage_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(self.storage_path, "w", encoding="utf-8") as f:
+                json.dump([asdict(b) for b in self.chain], f, indent=2)
+        except OSError:
+            # Unwritable ledger location: keep the chain in memory and warn
+            # once instead of crashing the mission (v3.2 raised
+            # FileNotFoundError on the first event).
+            if not getattr(self, "_persist_warned", False):
+                self._persist_warned = True
+                import sys
+
+                print(
+                    f"Ledger em '{self.storage_path}' não pode ser gravado: mantendo a cadeia só em memória (volátil).",
+                    file=sys.stderr,
+                )
+            self.storage_path = None
 
     def _load_chain(self) -> None:
         if not self.storage_path:
             return
+        # A corrupt ledger file must NEVER silently become a fresh, "valid"
+        # genesis chain: that would destroy the audit trail and report
+        # VERIFIED on an empty history. Fail loudly instead.
         try:
             with open(self.storage_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                self.chain = [AuditBlock(**item) for item in data]
-        except Exception:
-            self.chain = []
+            if not isinstance(data, list):
+                raise ValueError("ledger file does not contain a JSON list")
+            self.chain = [
+                AuditBlock(
+                    index=int(item["index"]),
+                    timestamp=float(item["timestamp"]),
+                    actor=str(item["actor"]),
+                    action=str(item["action"]),
+                    payload_hash=str(item["payload_hash"]),
+                    previous_hash=str(item["previous_hash"]),
+                    merkle_root=str(item["merkle_root"]),
+                    signature=str(item["signature"]),
+                    block_hash=str(item["block_hash"]),
+                    payload=item.get("payload"),
+                )
+                for item in data
+            ]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(
+                f"Ledger file '{self.storage_path}' is corrupt or unreadable ({exc}); "
+                "refusing to silently start a fresh chain. Restore a backup or delete "
+                "the file deliberately if the audit history may be discarded."
+            ) from exc

@@ -30,7 +30,7 @@ class PromptFirewall:
             re.IGNORECASE,
         ),
         "COMMAND_EXECUTION": re.compile(
-            r"(;\s*rm\s+-rf|&&\s*curl\s+|\|\s*bash|\$\(whoami\)|`cat\s+/etc/passwd`)",
+            r"(;\s*rm\s+-rf|rm\s+-rf\b|&&\s*curl\s+|\|\s*(ba)?sh\b|curl\s+[^\n]*\|\s*(ba)?sh|wget\s+[^\n]*\|\s*(ba)?sh|\$\(whoami\)|`cat\s+/etc/passwd`)",
             re.IGNORECASE,
         ),
         "PYTHON_SANDBOX_ESCAPE": re.compile(
@@ -42,6 +42,13 @@ class PromptFirewall:
             re.IGNORECASE,
         ),
     }
+
+    # A long token from the base64 alphabet (upper + digit, not a plain hex
+    # hash) is a classic obfuscated-payload carrier. The entropy check alone
+    # can never catch base64: its alphabet caps at log2(64) = 6.0 bits/char,
+    # below the 6.2 entropy threshold.
+    BASE64_TOKEN = re.compile(r"[A-Za-z0-9+/]{40,}={0,2}")
+    HEX_TOKEN = re.compile(r"^[0-9a-f]+$", re.IGNORECASE)
 
     def __init__(self, strict_mode: bool = True, max_entropy_threshold: float = 6.2):
         self.strict_mode = strict_mode
@@ -57,6 +64,15 @@ class PromptFirewall:
         length = len(text)
         return -sum((count / length) * math.log2(count / length) for count in freq.values())
 
+    @classmethod
+    def _has_base64_blob(cls, payload: str) -> bool:
+        for token in cls.BASE64_TOKEN.findall(payload):
+            if cls.HEX_TOKEN.match(token):
+                continue  # plain hex hash (e.g. SHA-256) is not base64
+            if any(c.isupper() for c in token) and any(c.isdigit() for c in token):
+                return True
+        return False
+
     def inspect(self, payload: str) -> SecurityVerdict:
         detected: List[str] = []
         threat_score = 0.0
@@ -70,6 +86,10 @@ class PromptFirewall:
         if entropy > self.max_entropy_threshold and len(payload) > 64:
             detected.append("HIGH_ENTROPY_OBFUSCATION")
             threat_score += 0.30
+
+        if self._has_base64_blob(payload):
+            detected.append("BASE64_OBFUSCATION")
+            threat_score += 0.45
 
         threat_score = min(1.0, round(threat_score, 4))
         is_safe = threat_score < 0.40 if self.strict_mode else threat_score < 0.75

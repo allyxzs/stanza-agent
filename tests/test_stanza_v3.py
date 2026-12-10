@@ -69,7 +69,9 @@ def test_linguistic_stanza_segmentation_and_ast_analyzer():
     assert "CVE_ID" in entity_types
     assert "IPV4" in entity_types
 
-    valid_code = "import math\ndef compute_norm(x: float) -> float:\n    if x < 0:\n        return -x\n    return math.sqrt(x)\n"
+    valid_code = (
+        "import math\ndef compute_norm(x: float) -> float:\n    if x < 0:\n        return -x\n    return math.sqrt(x)\n"
+    )
     ast_report = nlp.analyze_python_ast(valid_code)
     assert ast_report.is_valid_python is True
     assert "compute_norm" in ast_report.functions
@@ -82,7 +84,9 @@ def test_linguistic_stanza_segmentation_and_ast_analyzer():
 
 def test_hybrid_cognitive_memory_bm25_and_vector():
     mem = HybridCognitiveMemory(db_path=":memory:")
-    mem.store("Kali Linux kernel hardening and cryptographic netfilter rules", tier="PROCEDURAL", tags=["linux", "security"])
+    mem.store(
+        "Kali Linux kernel hardening and cryptographic netfilter rules", tier="PROCEDURAL", tags=["linux", "security"]
+    )
     mem.store("React frontend state management and CSS layout", tier="SEMANTIC", tags=["frontend", "ui"])
     mem.store("Merkle tree cryptographic hash verification in distributed ledgers", tier="SEMANTIC", tags=["crypto"])
 
@@ -107,7 +111,9 @@ async def test_self_healing_dag_orchestrator():
 
     dag = SelfHealingDAGOrchestrator()
     dag.add_node(DAGTaskNode("node_a", "Base computation", node_a))
-    dag.add_node(DAGTaskNode("node_b", "Dependent flaky computation", node_b_flaky, dependencies=["node_a"], max_retries=3))
+    dag.add_node(
+        DAGTaskNode("node_b", "Dependent flaky computation", node_b_flaky, dependencies=["node_a"], max_retries=3)
+    )
 
     res = await dag.execute()
     assert res["context"]["node_b"] == 50

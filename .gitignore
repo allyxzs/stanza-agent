@@ -19,6 +19,7 @@ wheels/
 .installed.cfg
 *.egg
 .env
+.stanza_hmac.key
 .venv
 env/
 venv/

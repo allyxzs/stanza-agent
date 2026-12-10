@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 import json
 import math
+import os
 import re
 import sqlite3
+import sys
 import time
 from typing import Any, Dict, List, Optional
 
@@ -28,8 +30,32 @@ class HybridCognitiveMemory:
         self.db_path = db_path
         self.k1 = k1
         self.b = b
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = self._connect(db_path)
         self._init_schema()
+
+    @staticmethod
+    def _connect(db_path: str) -> sqlite3.Connection:
+        # An unusable path (missing parent dir, read-only location) used to
+        # crash agent startup with a raw traceback. Create the parent dir
+        # when possible; otherwise fall back to volatile in-memory storage
+        # with a clear warning instead of dying.
+        if db_path != ":memory:":
+            try:
+                return sqlite3.connect(db_path, check_same_thread=False)
+            except sqlite3.OperationalError:
+                parent = os.path.dirname(db_path)
+                if parent:
+                    try:
+                        os.makedirs(parent, exist_ok=True)
+                        return sqlite3.connect(db_path, check_same_thread=False)
+                    except (sqlite3.OperationalError, OSError):
+                        pass
+                print(
+                    f"STANZA_DB_PATH '{db_path}' inutilizável: usando memória "
+                    "SQLite volátil (os dados se perdem ao sair).",
+                    file=sys.stderr,
+                )
+        return sqlite3.connect(":memory:", check_same_thread=False)
 
     def _init_schema(self) -> None:
         cursor = self._conn.cursor()

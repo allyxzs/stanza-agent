@@ -16,7 +16,7 @@ run-cli:
 	python -m stanza.cli.main info
 
 docker-build:
-	docker build -t allyxzs/stanza-agent:3.2.0 .
+	docker build -t allyxzs/stanza-agent:3.3.0 .
 
 clean:
 	rm -rf build/ dist/ *.egg-info .pytest_cache .ruff_cache .coverage
